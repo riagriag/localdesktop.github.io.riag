@@ -14,8 +14,8 @@ use std::{
 };
 
 use egui::{
-    epaint::ImageDelta, ClippedPrimitive, Color32, ColorImage, Context, TextureId, TextureOptions,
-    TexturesDelta,
+    epaint::{ImageDelta, Primitive},
+    ClippedPrimitive, Color32, ColorImage, Context, TextureId, TextureOptions, TexturesDelta, Vec2,
 };
 use egui_glow::{
     glow::{self, HasContext, PixelPackData, PixelUnpackData},
@@ -713,6 +713,7 @@ impl Renderer {
         screen: &Screen,
         shapes: &[ClippedPrimitive],
         top: Option<ClippedPrimitive>,
+        offset: Vec2,
     ) {
         let mut targets = self.targets.iter_mut();
         let Some(target) = targets.find(|it| it.screen == screen.id) else {
@@ -723,9 +724,25 @@ impl Renderer {
         let size = [size.0 as u32, size.1 as u32];
         self.draw_to(surface);
         self.painter.clear(size, [0.0, 0.0, 0.0, 1.0]);
-        self.painter.paint_primitives(size, screen.scale, shapes);
-        self.painter
-            .paint_primitives(size, screen.scale, top.as_slice());
+        if offset == Vec2::ZERO {
+            self.painter.paint_primitives(size, screen.scale, shapes);
+            self.painter
+                .paint_primitives(size, screen.scale, top.as_slice());
+        } else {
+            let shift = |primitive: &ClippedPrimitive| {
+                let mut primitive = primitive.clone();
+                primitive.clip_rect = primitive.clip_rect.translate(offset);
+                if let Primitive::Mesh(mesh) = &mut primitive.primitive {
+                    mesh.translate(offset);
+                }
+                primitive
+            };
+            let shifted: Vec<_> = shapes.iter().map(shift).collect();
+            let top = top.as_ref().map(shift);
+            self.painter.paint_primitives(size, screen.scale, &shifted);
+            self.painter
+                .paint_primitives(size, screen.scale, top.as_slice());
+        }
         if unsafe { eglSwapBuffers(self.display, surface) } == 0 {
             self.failed("Failed to show a frame");
         }
