@@ -14,8 +14,9 @@ use std::{
 };
 
 use egui::{
-    epaint::ImageDelta, ClippedPrimitive, Color32, ColorImage, Context, TextureId, TextureOptions,
-    TexturesDelta,
+    epaint::{ImageDelta, Primitive},
+    ClippedPrimitive, Color32, ColorImage, Context, Rect, TextureId, TextureOptions, TexturesDelta,
+    Vec2,
 };
 use egui_glow::{
     glow::{self, HasContext, PixelPackData, PixelUnpackData},
@@ -713,6 +714,7 @@ impl Renderer {
         screen: &Screen,
         shapes: &[ClippedPrimitive],
         top: Option<ClippedPrimitive>,
+        offset: Vec2,
     ) {
         let mut targets = self.targets.iter_mut();
         let Some(target) = targets.find(|it| it.screen == screen.id) else {
@@ -723,9 +725,29 @@ impl Renderer {
         let size = [size.0 as u32, size.1 as u32];
         self.draw_to(surface);
         self.painter.clear(size, [0.0, 0.0, 0.0, 1.0]);
-        self.painter.paint_primitives(size, screen.scale, shapes);
-        self.painter
-            .paint_primitives(size, screen.scale, top.as_slice());
+        if offset == Vec2::ZERO {
+            self.painter.paint_primitives(size, screen.scale, shapes);
+            self.painter
+                .paint_primitives(size, screen.scale, top.as_slice());
+        } else {
+            let bounds = Rect::from_min_size(offset.to_pos2(), screen.size());
+            let shift = |primitive: &ClippedPrimitive| {
+                let mut primitive = primitive.clone();
+                let clip = primitive.clip_rect;
+                // Avoid `Rect::translate`, which turns `Rect::EVERYTHING` (`-inf..+inf`) into `NaN`.
+                let shifted = Rect::from_min_max(clip.min + offset, clip.max + offset);
+                primitive.clip_rect = shifted.intersect(bounds);
+                if let Primitive::Mesh(mesh) = &mut primitive.primitive {
+                    mesh.translate(offset);
+                }
+                primitive
+            };
+            let shifted: Vec<_> = shapes.iter().map(shift).collect();
+            let top = top.as_ref().map(shift);
+            self.painter.paint_primitives(size, screen.scale, &shifted);
+            self.painter
+                .paint_primitives(size, screen.scale, top.as_slice());
+        }
         if unsafe { eglSwapBuffers(self.display, surface) } == 0 {
             self.failed("Failed to show a frame");
         }

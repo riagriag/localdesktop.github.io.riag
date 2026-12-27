@@ -132,12 +132,17 @@ impl Desktop {
         let Some(window) = window.filter(|_| !self.trackpad) else {
             return;
         };
-        let toolbar = if end > window.height() / 5 { 0 } else { end };
+        let (_, top, _, bottom) = self.window_insets;
+        let toolbar = if end > window.height() / 5 {
+            0
+        } else {
+            end.saturating_sub(bottom)
+        };
         if std::mem::replace(&mut self.toolbar, toolbar) != toolbar {
             self.resize();
         }
         let screen = &self.server.screens[0];
-        let covered = screen.height - (window.height() - covered);
+        let covered = screen.height - (window.height() - top - covered);
         let covered = covered.max(0) as f32 / screen.scale;
         if self.shell.keyboard != covered {
             self.shell.keyboard = covered;
