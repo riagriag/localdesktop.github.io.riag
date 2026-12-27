@@ -78,7 +78,7 @@ use crate::{
         external_display::{self, PointerEvent},
         printing,
         proot::{account, desktops},
-        utils::ndk::{call_java, Look, BASELINE_DPI},
+        utils::ndk::{call_java, window_insets, Look, BASELINE_DPI},
     },
     core::config,
 };
@@ -140,6 +140,9 @@ pub struct Desktop {
     /// With a real keyboard Android only shows a low toolbar, which stays. This is its height in
     /// pixels.
     toolbar: i32,
+    /// System window decoration insets (`left, top, right, bottom` in pixels) overlapping the
+    /// phone window (e.g. Android Desktop Mode's caption bar).
+    window_insets: (i32, i32, i32, i32),
     /// The key that is held over something of ours, and when it repeats.
     repeat: Option<(u32, Instant)>,
     /// Something of ours has the keys.
@@ -196,6 +199,7 @@ impl Desktop {
             mouse_buttons: 0,
             pen_gone_at: None,
             toolbar: 0,
+            window_insets: (0, 0, 0, 0),
             repeat: None,
             takes_keys: false,
             typing: Typing::default(),
@@ -234,7 +238,12 @@ impl Desktop {
             WindowEvent::PenLifted => self.tapped(self.over),
             WindowEvent::PenGone => self.pen_gone_at = Some(Instant::now() + PEN_TOUCHES),
             WindowEvent::Resized => self.resize(),
-            WindowEvent::Focused(true) => self.look_again(),
+            WindowEvent::Focused(true) => {
+                self.look_again();
+                if !self.trackpad && window_insets(&self.android_app) != self.window_insets {
+                    self.resize();
+                }
+            }
             WindowEvent::Focused(false) => self.release_input(),
             WindowEvent::Touch(touch) => {
                 self.shell.set_has_mouse(false);
@@ -328,8 +337,20 @@ impl Desktop {
         if self.server.is_guest {
             screens.truncate(1);
         }
+        let new_insets = if screens.is_empty() && !self.trackpad {
+            window_insets(&self.android_app)
+        } else {
+            (0, 0, 0, 0)
+        };
+        if std::mem::replace(&mut self.window_insets, new_insets) != new_insets {
+            log::info!("Window insets: {new_insets:?}");
+        }
         if let (true, Some(window)) = (screens.is_empty(), self.android_app.native_window()) {
-            let size = (window.width(), window.height());
+            let (left, top, right, bottom) = self.window_insets;
+            let size = (
+                (window.width() - left - right).max(1),
+                (window.height() - top - bottom).max(1),
+            );
             let extra = *settings.extra_scale("Phone");
             let mut phone = screen(PHONE, "Phone".into(), size, look.density_dpi, extra);
             phone.height = (size.1 - self.toolbar).max(1);
@@ -370,7 +391,7 @@ impl Desktop {
             (self.shell.keyboard, self.toolbar) = (0.0, 0);
             // The phone's screen is a blank trackpad; `TrackpadControls` draws its outline on top.
             let phone = Screen::new(PHONE, String::new(), (1, 1), 1.0);
-            self.renderer.paint(&phone, &[], None);
+            self.renderer.paint(&phone, &[], None, Vec2::ZERO);
             windows.retain(|it| it.0 != PHONE);
             self.renderer.show_on(&windows);
         }
@@ -413,7 +434,11 @@ impl Desktop {
         self.pen_gone_at = None;
         if let Some(id) = event.screen {
             let screen = self.server.screen(id);
-            self.move_to(screen.origin + event.at / screen.scale);
+            let mut at = event.at;
+            if id == PHONE && !self.trackpad {
+                at -= vec2(self.window_insets.0 as f32, self.window_insets.1 as f32);
+            }
+            self.move_to(screen.origin + at / screen.scale);
         } else {
             // Mouse counts, scaled up on monitors larger than 1080p so crossing them is no chore.
             let screen = self.server.pointer_screen();
@@ -672,6 +697,11 @@ impl Desktop {
     }
 
     fn touch(&mut self, Touch { phase, id, at }: Touch) {
+        let at = if self.trackpad {
+            at
+        } else {
+            at - vec2(self.window_insets.0 as f32, self.window_insets.1 as f32)
+        };
         if !self.trackpad {
             let at = at / self.scale();
             if phase == TouchPhase::Start && !self.shell_fingers.is_empty() {
@@ -1153,8 +1183,12 @@ impl Desktop {
         }
         let phone = self.android_app.native_window();
         let phone = phone.filter(|_| !self.trackpad);
+        let has_phone = phone.is_some();
         if let Some(window) = phone.filter(|it| !self.renderer.fits(PHONE, it)) {
             self.renderer.show_on(&[(PHONE, window)]);
+            return self.resize();
+        }
+        if has_phone && window_insets(&self.android_app) != self.window_insets {
             return self.resize();
         }
         let mut screens = self.server.screens.iter();
@@ -1199,8 +1233,13 @@ impl Desktop {
                     false => None,
                 };
                 let shapes = &self.shell.shapes[index];
+                let offset = if screen.id == PHONE && !self.trackpad {
+                    vec2(self.window_insets.0 as f32, self.window_insets.1 as f32) / screen.scale
+                } else {
+                    Vec2::ZERO
+                };
                 self.renderer
-                    .paint(&self.server.screens[index], shapes, cursor);
+                    .paint(&self.server.screens[index], shapes, cursor, offset);
                 self.server.screens[index].is_stale = false;
                 let shown = View::Screen(self.server.screens[index].id);
                 self.server.changed(|it| it == shown);

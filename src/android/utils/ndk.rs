@@ -166,6 +166,77 @@ impl Look {
     }
 }
 
+/// System window decoration insets (`left, top, right, bottom` in pixels) that overlap the
+/// `NativeActivity` surface, such as the caption bar in Android Desktop Mode / floating windows.
+pub fn window_insets(android_app: &AndroidApp) -> (i32, i32, i32, i32) {
+    with_activity(android_app, |env, activity| {
+        let sdk = env
+            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+            .i()?;
+        if sdk < 30 {
+            return Ok((0, 0, 0, 0));
+        }
+        let window = env
+            .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?
+            .l()?;
+        if window.is_null() {
+            return Ok((0, 0, 0, 0));
+        }
+        let decor = env
+            .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
+            .l()?;
+        if decor.is_null() {
+            return Ok((0, 0, 0, 0));
+        }
+        let insets = env
+            .call_method(
+                &decor,
+                "getRootWindowInsets",
+                "()Landroid/view/WindowInsets;",
+                &[],
+            )?
+            .l()?;
+        if insets.is_null() {
+            return Ok((0, 0, 0, 0));
+        }
+        let read = |env: &mut JNIEnv, method: &str| -> Result<(i32, i32, i32, i32)> {
+            let mask = env
+                .call_static_method("android/view/WindowInsets$Type", method, "()I", &[])?
+                .i()?;
+            let rect = env
+                .call_method(
+                    &insets,
+                    "getInsets",
+                    "(I)Landroid/graphics/Insets;",
+                    &[mask.into()],
+                )?
+                .l()?;
+            if rect.is_null() {
+                return Ok((0, 0, 0, 0));
+            }
+            Ok((
+                env.get_field(&rect, "left", "I")?.i()?.max(0),
+                env.get_field(&rect, "top", "I")?.i()?.max(0),
+                env.get_field(&rect, "right", "I")?.i()?.max(0),
+                env.get_field(&rect, "bottom", "I")?.i()?.max(0),
+            ))
+        };
+        let caption = read(env, "captionBar")?;
+        if caption == (0, 0, 0, 0) {
+            return Ok((0, 0, 0, 0));
+        }
+        // In Desktop Mode / freeform windows, also respect unhidden status/task bars.
+        let bars = read(env, "systemBars")?;
+        Ok((
+            caption.0.max(bars.0),
+            caption.1.max(bars.1),
+            caption.2.max(bars.2),
+            caption.3.max(bars.3),
+        ))
+    })
+    .unwrap_or((0, 0, 0, 0))
+}
+
 /// How far a finger may travel, in pixels, before it scrolls instead of taps, and how long it must
 /// stay put for a long press, which the user can choose in Android's accessibility settings.
 pub fn touch_limits(android_app: &AndroidApp) -> (f32, Duration) {
