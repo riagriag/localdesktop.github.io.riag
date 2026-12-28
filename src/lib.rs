@@ -28,6 +28,7 @@ pub mod android {
     pub mod proot {
         pub mod account;
         pub mod apps;
+        pub mod backup;
         pub mod desktops;
         pub mod packages;
         pub mod process;

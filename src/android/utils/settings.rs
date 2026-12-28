@@ -3,12 +3,13 @@
 
 use super::application_context::ApplicationContext;
 use crate::android::proot::{
-    account,
+    account, backup,
     desktops::{self, DESKTOPS},
+    setup,
 };
 use jni::{
-    objects::{JClass, JString},
-    sys::jint,
+    objects::{JClass, JObject, JString},
+    sys::{jboolean, jint, JNI_FALSE, JNI_TRUE},
     JNIEnv,
 };
 
@@ -99,4 +100,66 @@ pub extern "system" fn Java_io_github_localdesktop_SettingsActivity_nativeChange
     let account = account::current().ok_or("There is no user");
     let result = account.and_then(|it| account::change_password(&it, &password));
     problem(&mut env, result)
+}
+
+fn report_progress(env: &mut JNIEnv, activity: &JObject, status: &str) {
+    let _ = env.with_local_frame(8, |env| {
+        let text = env.new_string(status)?;
+        env.call_method(
+            activity,
+            "onBackupProgress",
+            "(Ljava/lang/String;)V",
+            &[(&text).into()],
+        )?;
+        Ok::<(), jni::errors::Error>(())
+    });
+}
+
+fn answer<'a>(env: &mut JNIEnv<'a>, result: Result<String, String>) -> JString<'a> {
+    let text = match result {
+        Ok(ok) => format!("OK:{ok}"),
+        Err(err) => format!("ERR:{err}"),
+    };
+    env.new_string(text).unwrap_or_default()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_localdesktop_SettingsActivity_nativeHasLinux(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if setup::rootfs_missing() {
+        JNI_FALSE
+    } else {
+        JNI_TRUE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_localdesktop_SettingsActivity_nativeBackup<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass,
+    fd: jint,
+    include_tmp: jboolean,
+    include_cache: jboolean,
+    activity: JObject,
+) -> JString<'a> {
+    let result = backup::backup(
+        fd,
+        include_tmp == JNI_TRUE,
+        include_cache == JNI_TRUE,
+        |status| report_progress(&mut env, &activity, status),
+    );
+    answer(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_localdesktop_SettingsActivity_nativeRestore<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass,
+    fd: jint,
+    activity: JObject,
+) -> JString<'a> {
+    let result = backup::restore(fd, |status| report_progress(&mut env, &activity, status));
+    answer(&mut env, result)
 }
