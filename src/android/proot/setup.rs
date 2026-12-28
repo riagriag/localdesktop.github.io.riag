@@ -135,13 +135,13 @@ impl Step {
     }
 }
 
-fn rootfs_missing() -> bool {
+pub(crate) fn rootfs_missing() -> bool {
     Path::new(arch_fs_root())
         .read_dir()
         .map_or(true, |mut d| d.next().is_none())
 }
 
-fn rootfs_archive() -> PathBuf {
+pub(crate) fn rootfs_archive() -> PathBuf {
     get_application_context()
         .data_dir
         .join("archlinux-fs.tar.xz")
@@ -510,7 +510,7 @@ pub fn write_file(path: &str, content: impl AsRef<[u8]>, mode: u32) {
 }
 
 /// proot binds these over the real /proc and /sys files Android hides from apps.
-fn fake_system_files() {
+pub(crate) fn fake_system_files() {
     let fs_root = Path::new(arch_fs_root());
     // The rootfs tarball ships proc/ and sys/ as 0555. root/ may have become the user's home.
     for dir in ["proc", "sys", "sys/.empty", "root"] {
