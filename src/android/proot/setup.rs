@@ -51,7 +51,6 @@ const PACKAGES: &[&str] = &[
     // Android's fonts are used, but Firefox wants to see one.
     "ttf-liberation",
     "sudo",
-    "firefox",
     "xorg-xwayland",
     "xwayland-satellite",
     "xkeyboard-config",
@@ -74,7 +73,6 @@ const LATER: [&str; 2] = ["wireplumber", "xdg-desktop-portal-wlr"];
 
 /// Of the packages, the ones that don't come back when the user removes them.
 const REMOVABLE: &[&str] = &[
-    "firefox",
     "kate",
     "okular",
     "gwenview",
