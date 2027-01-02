@@ -70,6 +70,8 @@ impl Desktop {
 
     /// A finger or a pen was lifted from what it pressed.
     pub(super) fn tapped(&mut self, over: Over) {
+        let (time, scale) = (self.server.time(), self.scale());
+        self.tapped = self.tap.map(|(at, _)| (at * scale, time));
         self.typing.tapped = self.tap.take().map(|(at, focus)| Tap {
             at,
             time: Instant::now(),

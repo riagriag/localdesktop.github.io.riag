@@ -98,6 +98,8 @@ const TOUCH_REACH: f32 = 14.0;
 const EVENTS: usize = 1 << 20;
 /// After this time with nobody there Android may turn the screen off.
 const AWAY: Duration = Duration::from_secs(600);
+/// `ViewConfiguration.getDoubleTapTimeout()`, in milliseconds.
+const DOUBLE_TAP: u32 = 300;
 /// How often apps that can't be seen may draw.
 const HIDDEN_FRAME: Duration = Duration::from_secs(1);
 
@@ -134,6 +136,10 @@ pub struct Desktop {
     /// Where a button was pressed, until the pointer moves away from there, and which window had
     /// the keys before.
     tap: Option<(Pos2, Option<WindowId>)>,
+    /// Where a finger tapped last, in pixels, and when.
+    tapped: Option<(Pos2, u32)>,
+    /// From the fingers to where they count: the second tap of two does where the first one was.
+    snap: Vec2,
     /// What the mouse holds (`MotionEvent.getButtonState()`).
     mouse_buttons: i32,
     /// When the pen is gone unless it touches the screen before.
@@ -143,7 +149,7 @@ pub struct Desktop {
     toolbar: i32,
     /// System window decoration insets (`left, top, right, bottom` in pixels) overlapping the
     /// phone window (e.g. Android Desktop Mode's caption bar).
-    window_insets: (i32, i32, i32, i32),
+    pub(in crate::android::desktop) window_insets: (i32, i32, i32, i32),
     /// The key that is held over something of ours, and when it repeats.
     repeat: Option<(u32, Instant)>,
     /// Something of ours has the keys.
@@ -197,6 +203,8 @@ impl Desktop {
             touches: Touches::new(&android_app),
             shell_fingers: Vec::new(),
             tap: None,
+            tapped: None,
+            snap: Vec2::ZERO,
             mouse_buttons: 0,
             pen_gone_at: None,
             toolbar: 0,
@@ -249,9 +257,11 @@ impl Desktop {
             WindowEvent::Touch(touch) => {
                 self.shell.set_has_mouse(false);
                 self.server.pens.pen = None;
+                self.server.touched_at = Some(touch.time);
                 self.touch(touch);
+                self.server.touched_at = None;
             }
-            WindowEvent::Touchpad(Touch { phase, id, at }) => {
+            WindowEvent::Touchpad(Touch { phase, id, at, .. }) => {
                 self.server.pens.pen = None;
                 let gesture = self.touches.resolve(phase, id, at, true);
                 if phase == TouchPhase::Start {
@@ -339,7 +349,8 @@ impl Desktop {
             screens.truncate(1);
         }
         let new_insets = if screens.is_empty() && !self.trackpad {
-            window_insets(&self.android_app)
+            let (left, top, right, bottom) = window_insets(&self.android_app);
+            (left, top.max(look.title_bar), right, bottom)
         } else {
             (0, 0, 0, 0)
         };
@@ -593,6 +604,7 @@ impl Desktop {
             self.server.end_drag(false);
             self.tap = Some((self.server.seat.pointer, self.server.focus));
             self.typing.clicked = true;
+            self.server.data.has_selected &= button != BTN_LEFT;
             self.shell.press(&mut self.server);
         } else {
             held.retain(|it| *it != button);
@@ -697,12 +709,22 @@ impl Desktop {
         self.button(button, false);
     }
 
-    fn touch(&mut self, Touch { phase, id, at }: Touch) {
-        let at = if self.trackpad {
-            at
+    fn touch(&mut self, touch: Touch) {
+        let (phase, id) = (touch.phase, touch.id);
+        let mut at = if self.trackpad {
+            touch.at
         } else {
-            at - vec2(self.window_insets.0 as f32, self.window_insets.1 as f32)
+            touch.at - vec2(self.window_insets.0 as f32, self.window_insets.1 as f32)
         };
+        let is_first = self.touches.is_empty() && self.shell_fingers.is_empty();
+        if phase == TouchPhase::Start && is_first {
+            let reach = self.touches.slop * if self.is_on_text() { 3.0 } else { 2.0 };
+            let is_soon = |last: u32| touch.time.wrapping_sub(last) < DOUBLE_TAP;
+            let last = self.tapped.filter(|_| !self.has_pad());
+            let again = last.filter(|it| is_soon(it.1) && it.0.distance(at) < reach);
+            self.snap = again.map_or(Vec2::ZERO, |(place, _)| place - at);
+        }
+        at += self.snap;
         if !self.trackpad {
             let at = at / self.scale();
             if phase == TouchPhase::Start && !self.shell_fingers.is_empty() {
@@ -810,10 +832,13 @@ impl Desktop {
             }
             Gesture::Up { mode, at, fingers } => {
                 if self.server.seat.buttons.contains(&BTN_LEFT) {
-                    if !trackpad {
+                    if !trackpad && mode == TouchMode::Drag {
                         self.move_to(at / scale);
                     }
-                    return self.button(BTN_LEFT, false);
+                    self.button(BTN_LEFT, false);
+                    if mode != TouchMode::LongPress {
+                        return;
+                    }
                 }
                 match (mode, fingers) {
                     (TouchMode::Undecided, 1) => {
@@ -865,8 +890,8 @@ impl Desktop {
 
     /// Arm the long press once the finger has stayed put for `ViewConfiguration`'s timeout.
     ///
-    /// No button is sent here: moving afterwards starts a drag with the left button held, lifting
-    /// instead fires a right click.
+    /// Moving afterwards drags with the left button held, lifting instead fires a right click. Text
+    /// is selected right away, a word at a time, unless some is: that may be what the menu is for.
     fn poll_long_press(&mut self) {
         let Some((at, _)) = self
             .touches
@@ -879,7 +904,19 @@ impl Desktop {
         if !self.has_pad() {
             // Anchor the pointer where the finger landed, so a drag selects from there.
             self.move_to(at / self.scale());
+            if self.is_on_text() && !self.server.data.has_selected {
+                self.click(BTN_LEFT);
+                // Qt takes two clicks at the same time for one.
+                std::thread::sleep(Duration::from_millis(1));
+                self.button(BTN_LEFT, true);
+            }
         }
+    }
+
+    /// Whether an app shows the mouse cursor for text.
+    fn is_on_text(&self) -> bool {
+        let text = Cursor::Icon(egui::CursorIcon::Text);
+        self.over == Over::Client && self.server.seat.cursor == text
     }
 
     fn key(&mut self, scancode: u32, pressed: bool) {
